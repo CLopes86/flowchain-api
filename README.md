@@ -38,7 +38,7 @@ Spring Security rules     ← Is the request allowed through at all?
         ↓ Permitted
 Controller Layer          ← Receives HTTP requests, validates DTOs
         ↓
-Service Layer             ← Business logic, validations, aggregations
+Service Layer             ← Business logic, validations, transactions
         ↓
 Repository Layer          ← Spring Data JPA, database communication
         ↓
@@ -119,11 +119,18 @@ The system manages 7 operational units:
 - [x] Role-based access control — `@EnableMethodSecurity` + `@PreAuthorize`
 - [x] Verified end to end: same request returns 403 for COURIER and 201 for ADMIN
 
-### ⏳ Phase 3 — Order Management
-- [ ] Weekly order submission per unit (Supplier, Warehouse, Beira Sumos)
+### 🔄 Phase 3 — Order Management *(In Progress)*
+- [x] Order data model — Supplier, Product, WeeklyOrder, OrderItem + OrderStatus enum
+- [x] Header-and-lines structure: one order, N product lines
+- [x] `BigDecimal` quantities for exact decimal arithmetic
+- [x] Reference data seeding (suppliers and products)
+- [x] Weekly order submission — `POST /api/orders`
+- [x] Transactional creation — order header and all lines saved atomically
+- [x] Cascading validation — each order line validated, not just the envelope
 - [ ] Prepared dishes order (soup, rice, bacalhau, etc.)
 - [ ] Automatic consolidated order list per supplier
-- [ ] Order status tracking (PENDING → CONFIRMED → DELIVERED)
+- [ ] Order status transitions (PENDING → CONFIRMED → DELIVERED)
+- [ ] Prevent duplicate orders (same unit + supplier + week)
 
 ### ⏳ Phase 4 — Warehouse & Stock Management
 - [ ] Warehouse stock entries and exits
@@ -165,10 +172,12 @@ flowchain-api/
 │   ├── main/
 │   │   ├── java/com/flowchain/api/
 │   │   │   ├── config/            # Startup configuration (DataSeeder)
-│   │   │   ├── controller/        # REST Controllers (Unit, Auth)
-│   │   │   ├── service/           # Business logic (Unit, Auth)
+│   │   │   ├── controller/        # REST Controllers (Unit, Auth, Order)
+│   │   │   ├── service/           # Business logic (Unit, Auth, Order)
 │   │   │   ├── repository/        # Spring Data JPA repositories
-│   │   │   ├── entity/            # JPA entities (Unit, UnitType, User, Role)
+│   │   │   ├── entity/            # JPA entities — Unit, User, Supplier,
+│   │   │   │                      #   Product, WeeklyOrder, OrderItem
+│   │   │   │                      #   + UnitType, Role, OrderStatus enums
 │   │   │   ├── dto/               # Data Transfer Objects
 │   │   │   ├── security/          # SecurityConfig, JwtService,
 │   │   │   │                      #   JwtAuthenticationFilter
@@ -213,6 +222,9 @@ docker compose up -d
 http://localhost:8080/swagger-ui/index.html
 ```
 
+On first startup the application seeds two users, two suppliers and a small
+product catalogue, so the API can be tried out immediately.
+
 ---
 
 ## 🔑 Authentication & Authorization
@@ -220,7 +232,7 @@ http://localhost:8080/swagger-ui/index.html
 All endpoints are protected by default. Only `/api/auth/**` and the Swagger
 paths are public.
 
-Two users are seeded on first startup, so the role rules can be tried out:
+Seeded users:
 
 | Email | Password | Role |
 |---|---|---|
@@ -288,6 +300,57 @@ curl -i -X POST http://localhost:8080/api/units \
 
 ---
 
+## 📦 Submitting a Weekly Order
+
+A weekly order is a **header plus N product lines** — a unit orders several
+products from one supplier for a given week. Restricted to `UNIT` and `ADMIN`.
+
+```bash
+curl -i -X POST http://localhost:8080/api/orders \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "unitId": "<unit uuid>",
+    "supplierId": "<supplier uuid>",
+    "weekDate": "2026-11-30",
+    "items": [
+      { "productId": "<product uuid>", "quantity": 20.5, "notes": "fresh if available" },
+      { "productId": "<product uuid>", "quantity": 15 }
+    ]
+  }'
+```
+
+Response — `201 Created`, with names resolved and the unit of measure attached
+to each line:
+
+```json
+{
+  "id": "103d1756-8647-44ed-90c5-4958a75f44d9",
+  "unitName": "Gamma",
+  "supplierName": "Recheio",
+  "weekDate": "2026-11-30",
+  "status": "PENDING",
+  "createdAt": "2026-11-26T15:46:50.07289",
+  "items": [
+    { "productName": "Bacalhau", "unitOfMeasure": "kg", "quantity": 20.50, "notes": "fresh if available" },
+    { "productName": "Arroz", "unitOfMeasure": "kg", "quantity": 15.00, "notes": null }
+  ]
+}
+```
+
+**Design notes**
+
+- The whole operation runs in a single transaction — if any product does not
+  exist, nothing is persisted, so an order is never half-saved
+- Quantities use `BigDecimal`, not `double`: binary floating point cannot
+  represent decimals exactly, and the errors accumulate when summing order lines
+- The status is set by the server, never by the client — an order always starts
+  as `PENDING`
+- Validation cascades into each line, so a negative quantity is rejected before
+  the service runs
+
+---
+
 ## 📋 Main API Endpoints
 
 | Method | Endpoint | Role | Description | Status |
@@ -297,7 +360,7 @@ curl -i -X POST http://localhost:8080/api/units \
 | GET | `/api/units/{id}` | Authenticated | Get unit by ID | ✅ |
 | POST | `/api/units` | ADMIN | Create new unit | ✅ |
 | DELETE | `/api/units/{id}` | ADMIN | Delete unit | ✅ |
-| POST | `/api/orders` | UNIT | Submit weekly order | ⏳ |
+| POST | `/api/orders` | UNIT, ADMIN | Submit weekly order | ✅ |
 | GET | `/api/orders/consolidated` | ADMIN, WAREHOUSE | Consolidated order list | ⏳ |
 | POST | `/api/warehouse/stock` | WAREHOUSE | Register stock movement | ⏳ |
 | POST | `/api/distributions` | WAREHOUSE | Create distribution | ⏳ |
@@ -330,7 +393,7 @@ Full project documentation is available in the `/docs` folder:
 Computer Science Student @ IPCB — Castelo Branco, Portugal
 
 [![GitHub](https://img.shields.io/badge/GitHub-CLopes86-181717?style=flat&logo=github)](https://github.com/CLopes86)
-[![LinkedIn](https://img.shields.io/badge/LinkedIn-Cesaltino%20Lopes-0077B5?style=flat&logo=linkedin)](https://www.linkedin.com/in/cesaltino-lopes-55274b176/)
+[![LinkedIn](https://img.shields.io/badge/LinkedIn-Cesaltino%20Lopes-0077B5?style=flat&logo=linkedin)](https://www.linkedin.com/in/cesaltino-lopes/)
 [![Email](https://img.shields.io/badge/Email-c.lopes46cv@gmail.com-D14836?style=flat&logo=gmail)](mailto:c.lopes46cv@gmail.com)
 
 ---
