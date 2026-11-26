@@ -108,7 +108,7 @@ public class OrderService {
 
         // save() devolve a entidade já com o ID gerado pela BD
         // e o createdAt preenchido pelo @CreationTimestamp
-        WeeklyOrder savedOrder = weeklyOrderRepository.save(order);
+        WeeklyOrder savedOrder = weeklyOrderRepository.saveAndFlush(order);
 
         // 4. Construir e guardar cada linha,
         //    preenchendo ao mesmo tempo a lista da resposta.
