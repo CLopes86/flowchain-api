@@ -18,6 +18,7 @@ import com.flowchain.api.dto.WeeklyOrderRequestDTO;
 import com.flowchain.api.dto.WeeklyOrderResponseDTO;
 import com.flowchain.api.dto.OrderItemRequestDTO;
 import com.flowchain.api.dto.OrderItemResponseDTO;
+import com.flowchain.api.dto.ConsolidatedItemDTO;
 
 import com.flowchain.api.repository.UnitRepository;
 import com.flowchain.api.repository.SupplierRepository;
@@ -25,18 +26,19 @@ import com.flowchain.api.repository.ProductRepository;
 import com.flowchain.api.repository.WeeklyOrderRepository;
 import com.flowchain.api.repository.OrderItemRepository;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.ArrayList;
+import java.util.UUID;
 
 /**
  * Lógica de negócio dos pedidos semanais.
  *
- * Orquestra a criação de um pedido: valida as referências
- * (unidade, fornecedor, produtos), guarda o cabeçalho e as
- * linhas, e devolve a resposta.
- *
+ * Orquestra a criação de pedidos e a consulta da lista consolidada.
  * Não sabe nada de HTTP — isso é do Controller.
- * Cobre os requisitos RF01, RF02 e RF03.
+ *
+ * Cobre os requisitos RF01, RF02, RF03 (submissão)
+ * e RF09, RF14 (lista consolidada).
  */
 @Service
 public class OrderService {
@@ -106,8 +108,9 @@ public class OrderService {
         // um pedido já "DELIVERED" sem nada ter sido entregue.
         order.setStatus(OrderStatus.PENDING);
 
-        // save() devolve a entidade já com o ID gerado pela BD
-        // e o createdAt preenchido pelo @CreationTimestamp
+        // saveAndFlush → força o INSERT já, em vez de esperar pelo
+        // fim da transação. Assim o @CreationTimestamp é gerado e o
+        // createdAt fica preenchido antes de montarmos a resposta.
         WeeklyOrder savedOrder = weeklyOrderRepository.saveAndFlush(order);
 
         // 4. Construir e guardar cada linha,
@@ -148,5 +151,35 @@ public class OrderService {
                 savedOrder.getCreatedAt(),
                 itemsResponse
         );
+    }
+
+    /**
+     * Lista consolidada de um fornecedor numa semana: o total
+     * pedido de cada produto, somando todas as unidades.
+     *
+     * Responde ao RF14 (Admin) e RF09 (Armazém).
+     *
+     * @Transactional(readOnly = true) → esta operação só LÊ.
+     * Dizer isso ao Hibernate permite-lhe otimizar: não precisa
+     * de vigiar alterações nas entidades para gravar no fim.
+     *
+     * @param supplierId fornecedor a consultar
+     * @param weekDate   semana a consultar
+     * @return lista de produtos com as quantidades totais
+     * @throws IllegalArgumentException se o fornecedor não existir
+     */
+    @Transactional(readOnly = true)
+    public List<ConsolidatedItemDTO> getConsolidatedList(UUID supplierId, LocalDate weekDate) {
+
+        // Verificar que o fornecedor existe.
+        // Sem isto, um ID inválido devolveria lista vazia — e o
+        // cliente não saberia se não há pedidos ou se errou o ID.
+        if (!supplierRepository.existsById(supplierId)) {
+            throw new IllegalArgumentException(
+                    "Fornecedor não encontrado: " + supplierId);
+        }
+
+        // A query faz todo o trabalho: SUM + GROUP BY na base de dados
+        return orderItemRepository.consolidateBySupplierAndWeek(supplierId, weekDate);
     }
 }
